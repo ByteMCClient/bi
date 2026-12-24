@@ -29,6 +29,10 @@ def extract_once(client, model, files):
     d = ask(client, model, parts + [{"type": "input_text", "text": EXTRACT}])
     for k in ["age", "annual_premium", "ppt", "policy_term", "headline_total_benefit", "initial_death_benefit"]:
         if d.get(k) is not None: d[k] = num(d[k])
+    d["years"] = [r for r in d.get("years") or [] if r.get("year") not in (None, "")]
+    if not d["years"]:
+        names = ", ".join(f.name for f in files)
+        raise ValueError(f"No year-wise benefit table found in {names}. Upload the customer's Benefit Illustration (BI) PDF, not only the brochure.")
     for r in d["years"]:
         for k in ["year"] + YEAR_KEYS:
             if r.get(k) is not None: r[k] = num(r[k])
