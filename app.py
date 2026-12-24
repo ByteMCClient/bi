@@ -79,7 +79,7 @@ def totals(d):
             "benefits": s("income") + s("maturity"), "irr": irr(flows(d))}
 
 def checks(b, c):
-    out = [f"Inputs differ: {k} (Bajaj {b.get(k)}, competitor {c.get(k)})" for k in
+    out = [f"Inputs differ: {k} ({b["company"]} {b.get(k)}, {c["company"]} {c.get(k)})" for k in
            ["age", "gender", "annual_premium", "ppt", "policy_term"] if b.get(k) != c.get(k)]
     for d in (b, c):
         t, name = totals(d), d["company"]
@@ -108,7 +108,7 @@ def compare(client, model, prompt, b, c):
                 if type(x).__name__ == "MergedCell": continue
                 x.comment = None
                 if isinstance(x.value, str) and not x.value.startswith("="):
-                    x.value = re.sub(r"Tata AIA|Tata", lambda m: comp, x.value)
+                    x.value = re.sub(r"Tata AIA|Tata|(?i:Bajaj Life|Bajaj)", lambda m: comp if m.group(0).startswith("Tata") else b["company"], x.value)
     # remove all sample customer data before filling
     labels = {}
     for name in sheets:
@@ -117,9 +117,9 @@ def compare(client, model, prompt, b, c):
         for row in ws.iter_rows(min_row=5, min_col=2):
             for x in row:
                 if type(x).__name__ != "MergedCell": x.value = None
-        ws["A1"] = f"{name.upper()} | BAJAJ LIFE vs {comp.upper()}"
+        ws["A1"] = f"{name.upper()} | {b["company"].upper()} vs {comp.upper()}"
         ws["A2"] = "Based only on the uploaded benefit illustrations. AI-generated: verify before use."
-    ws = wb["Feature Wise"]; ws["B4"] = f"Bajaj Life – {b['product']}"; ws["C4"] = f"{comp} – {c['product']}"
+    ws = wb["Feature Wise"]; ws["B4"] = f"{b['company']} – {b['product']}"; ws["C4"] = f"{comp} – {c['product']}"
     for name in ["Executive Summary", "Financial Comparison"]:
         wb[name]["B4"], wb[name]["C4"] = ws["B4"].value, ws["C4"].value
 
@@ -132,8 +132,9 @@ def compare(client, model, prompt, b, c):
                 if x.row > 2 and isinstance(x.value, str) and not x.value.startswith("="):
                     heads[f"{sh.title}!{x.coordinate}"] = x.value
     ai = ask(client, model, [{"type": "input_text", "text": f"""{prompt}
-BAJAJ DATA: {json.dumps(facts(b))}
-COMPETITOR DATA: {json.dumps(facts(c))}
+The two BIs can be from ANY insurers. Wherever the instructions or template say "Bajaj", read it as PRODUCT A ({b["company"]}); "competitor" means PRODUCT B ({comp}). Do not mention Bajaj unless one of the BIs is Bajaj's. Favour neither. In "advantage", "bajaj" means product A and "competitor" means product B.
+PRODUCT A DATA: {json.dumps(facts(b))}
+PRODUCT B DATA: {json.dumps(facts(c))}
 Follow the instructions above strictly. Write amounts as digits only, without currency signs. Add no feature, claim or advice that the data does not support.
 TEMPLATE (column A labels by row): {json.dumps(labels)}
 HEADINGS (from an older sample, may name other products): {json.dumps(heads)}
@@ -389,8 +390,8 @@ def main():
     model = st.secrets.get("OPENAI_MODEL", "gpt-6-sol")
     if not key: st.error("OPENAI_API_KEY is missing in Secrets."); st.stop()
     a, z = st.columns(2)
-    bajaj = a.file_uploader("Bajaj Life BI (+ brochure)", type="pdf", accept_multiple_files=True)
-    others = z.file_uploader("Competitor BIs (one PDF per company)", type="pdf", accept_multiple_files=True)
+    bajaj = a.file_uploader("First BI (any company, + brochure)", type="pdf", accept_multiple_files=True)
+    others = z.file_uploader("Compare with (any company, one BI per PDF)", type="pdf", accept_multiple_files=True)
     if st.button("Create comparison", type="primary", disabled=not (bajaj and others)):
         st.session_state.pop("results", None)
         try:
@@ -402,7 +403,8 @@ def main():
                     c = extract(client, model, [f])
                     data, flags, shown = compare(client, model, prompt, b, c)
                     bad = unreconciled([b, c])
-                    name = f"{'CHECK_' if bad else ''}Bajaj_vs_{f.name[:-4]}.xlsx"
+                    safe = lambda t: re.sub(r"[^A-Za-z0-9]+", "_", str(t))[:30].strip("_")
+                    name = f"{'CHECK_' if bad else ''}{safe(b['company'])}_vs_{safe(c['company'])}_{len(results) + 1}.xlsx"
                     results.append((name, data, [f"DO NOT SHARE, totals do not match. {m}" for m in bad] + flags, shown))
             st.session_state.results = results
         except Exception as e:
