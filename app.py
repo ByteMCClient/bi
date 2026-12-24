@@ -111,15 +111,29 @@ def compare(client, model, prompt, b, c):
         wb[name]["B4"], wb[name]["C4"] = ws["B4"].value, ws["C4"].value
 
     facts = lambda d: {**{k: v for k, v in d.items() if k != "years"}, "calculated": totals(d), "years": d["years"]}
+    # column names and labels that the AI rewrites for these two BIs
+    heads = {}
+    for sh in wb:
+        for row in sh.iter_rows(max_row=13 if sh.title == "IRR FORMULA" else 4):
+            for x in row:
+                if x.row > 2 and isinstance(x.value, str) and not x.value.startswith("="):
+                    heads[f"{sh.title}!{x.coordinate}"] = x.value
     ai = ask(client, model, [{"type": "input_text", "text": f"""{prompt}
 BAJAJ DATA: {json.dumps(facts(b))}
 COMPETITOR DATA: {json.dumps(facts(c))}
 Follow the instructions above strictly. Write amounts as digits only, without currency signs. Add no feature, claim or advice that the data does not support.
 TEMPLATE (column A labels by row): {json.dumps(labels)}
-Return JSON: {{"sheets":{{"<sheet name>":{{"<row>":{{"B":"","C":"","D":"","E":"","advantage":"bajaj|competitor|condition|neutral"}}}}}},
+HEADINGS (from an older sample, may name other products): {json.dumps(heads)}
+In "headings", return every one of these keys with text rewritten for the two BIs above: correct company, product and column names. Keep the meaning of each column.
+Return JSON: {{"headings":{{"<key>":""}},"sheets":{{"<sheet name>":{{"<row>":{{"B":"","C":"","D":"","E":"","advantage":"bajaj|competitor|condition|neutral"}}}}}},
 "analysis":{{"Executive summary":[],"Top 5 Bajaj advantages":[],"Top 5 competitor advantages":[],"Critical differences for sales":[],
 "Why choose each and suitable customers":[],"Objections and evidence-based responses":[],"Unbiased conclusion":[],"Limitations and assumptions":[]}}}}
 Fill every listed row, using only the columns that have a header. Use "{NA}" when unknown. List fewer than 5 advantages if only fewer are supported."""}])
+
+    for ref, text in ai.get("headings", {}).items():
+        if ref in heads and text:
+            sh, cell = ref.split("!")
+            put(wb[sh], cell, str(text))
 
     for name in sheets:
         ws = wb[name]
