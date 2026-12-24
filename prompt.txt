@@ -24,7 +24,7 @@ Follow the template's structure. Green for Bajaj advantages, red for competitor 
 ## 9. QUALITY CONTROL
 Verify figures, terms, deferment, SA multiples, income timing, death benefit, WOP, ROP and totals; no double counting; check inputs are identical; identify missing or inconsistent information and highlight discrepancies rather than silently correcting.
 ## 10. OUTPUT LIMIT (MANDATORY)
-Fill only the sheets, rows and columns of the template. No extra sheet, section or commentary.
+Fill only the sheets, rows and columns of the template. No extra section or commentary. The app adds one IRR FORMULA sheet itself.
 ## 11. FORMAT, DIGITS AND IRR (MANDATORY)
 - Analyse each uploaded BI yourself before filling anything. Every BI can differ in premium, PPT, term, income pattern, maturity and terminology.
 - Rewrite headings and column names to match the actual companies, products and benefits in these BIs. Never carry over names, figures or wording from the sample in the template. Keep the template layout.
