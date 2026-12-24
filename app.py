@@ -4,6 +4,7 @@ from copy import copy
 import streamlit as st
 from openai import OpenAI
 from openpyxl import load_workbook
+import ui
 from openpyxl.styles import PatternFill, Alignment, Font
 
 NA = "Not Available in Provided Documents"
@@ -381,8 +382,7 @@ def preview(data, shown):
 
 def main():
     st.set_page_config(page_title="Bajaj Life BI Helper", page_icon="📊", layout="wide")
-    st.title("Bajaj Life BI Helper")
-    st.caption("Developed by Manish | Emp code: 450221 | manish.269@bajajlife.com | Mobile: 8882227764")
+    ui.header()
     pw = st.secrets.get("APP_PASSWORD")
     if not pw or st.text_input("Password", type="password") != pw:
         st.stop()
@@ -390,9 +390,9 @@ def main():
     model = st.secrets.get("OPENAI_MODEL", "gpt-6-sol")
     if not key: st.error("OPENAI_API_KEY is missing in Secrets."); st.stop()
     a, z = st.columns(2)
-    bajaj = a.file_uploader("First BI (any company, + brochure)", type="pdf", accept_multiple_files=True)
-    others = z.file_uploader("Compare with (any company, one BI per PDF)", type="pdf", accept_multiple_files=True)
-    if st.button("Create comparison", type="primary", disabled=not (bajaj and others)):
+    bajaj = a.file_uploader("📄 First BI (any company, + brochure)", type="pdf", accept_multiple_files=True)
+    others = z.file_uploader("📑 Compare with (any company, one BI per PDF)", type="pdf", accept_multiple_files=True)
+    if st.button("🚀 Create comparison", type="primary", disabled=not (bajaj and others)):
         st.session_state.pop("results", None)
         try:
             client, results = OpenAI(api_key=key), []
@@ -407,12 +407,13 @@ def main():
                     name = f"{'CHECK_' if bad else ''}{safe(b['company'])}_vs_{safe(c['company'])}_{len(results) + 1}.xlsx"
                     results.append((name, data, [f"DO NOT SHARE, totals do not match. {m}" for m in bad] + flags, shown))
             st.session_state.results = results
+            st.balloons()
         except Exception as e:
             st.error(f"Comparison failed: {e}")
     for i, (name, data, flags, shown) in enumerate(st.session_state.get("results", [])):
         st.subheader(name[:-5].replace("_", " "))
         for m in flags: (st.error if m.startswith("DO NOT SHARE") else st.warning)(m)
-        st.download_button("Download Excel sheet", data, name, key=f"dl{i}", type="primary")
+        st.download_button("⬇️ Download Excel sheet", data, name, key=f"dl{i}", type="primary")
         preview(data, shown)
 
 if __name__ == "__main__":
