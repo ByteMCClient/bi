@@ -15,7 +15,7 @@ EXTRACT = f"""Read this insurance Benefit Illustration (and any brochure) and re
 "annual_premium":0,"ppt":0,"policy_term":0,"headline_total_benefit":null,"initial_death_benefit":0,
 "other_facts":"every other condition, rider, WOP, loan, surrender, tax, exclusion, payout option, with page numbers",
 "years":[{{"year":1,{",".join(f'"{k}":0' for k in YEAR_KEYS)}}}]}}
-years must have EVERY policy year in the BI table. income = total survival income that year. premium excludes GST.
+years must have EVERY policy year in the BI table. income = total survival income that year. maturity = only the lump sum / return of premium, never including that year's income, even if the BI column combines them. premium excludes GST.
 Copy figures exactly as plain numbers. Use null for anything not shown. Use guaranteed values, except ssv."""
 
 def ask(client, model, content):
@@ -39,12 +39,19 @@ def extract_once(client, model, files):
         r["year"] = int(r["year"])
     return d
 
+def strip_income_from_maturity(d):
+    """Some BIs print a maturity column that already includes the yearly income. Count income only once."""
+    rows = [r for r in d["years"] if num(r.get("income")) and num(r.get("maturity")) >= num(r.get("income"))]
+    if len(rows) > 1:
+        for r in rows: r["maturity"] = num(r["maturity"]) - num(r["income"])
+
 def extract(client, model, files):
     d, e = extract_once(client, model, files), extract_once(client, model, files)
     diff = [k for k in ["annual_premium", "ppt", "policy_term", "headline_total_benefit", "initial_death_benefit"] if d.get(k) != e.get(k)]
     other = {r["year"]: r for r in e["years"]}
     diff += [f"year {r['year']} {k}" for r in d["years"] for k in YEAR_KEYS if r.get(k) != other.get(r["year"], {}).get(k)]
     d["digit_mismatch"] = diff
+    strip_income_from_maturity(d)
     return d
 
 def num(v):
@@ -101,7 +108,7 @@ def compare(client, model, prompt, b, c):
                 if type(x).__name__ == "MergedCell": continue
                 x.comment = None
                 if isinstance(x.value, str) and not x.value.startswith("="):
-                    x.value = x.value.replace("Tata AIA", comp).replace("Tata", comp)
+                    x.value = re.sub(r"Tata AIA|Tata", lambda m: comp, x.value)
     # remove all sample customer data before filling
     labels = {}
     for name in sheets:
