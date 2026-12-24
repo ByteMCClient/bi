@@ -1,4 +1,4 @@
-import base64, io, json, os, re
+import base64, io, json, os, re, zipfile
 from copy import copy
 import streamlit as st
 from openai import OpenAI
@@ -208,8 +208,61 @@ Fill every listed row, using only the columns that have a header. Use "{NA}" whe
     for d in (b, c):
         m = d.get("digit_mismatch")
         if m: flags.append(f"{d['company']}: two readings differ, check in PDF: {', '.join(m[:15])} ({len(m)} total)")
+    shown = irr_sheet(wb, b, c)
     out = io.BytesIO(); wb.save(out)
-    return out.getvalue(), flags, {("Executive Summary", r): wb["Executive Summary"][r].value for r in ("B19", "C19")}
+    return cache_values(out.getvalue(), wb, shown), flags, shown
+
+def irr_sheet(wb, b, c):
+    """Year-wise cash flows with =IRR formulas. Returns formula results so they can be saved in the file."""
+    ws, src, shown = wb.create_sheet("IRR FORMULA"), wb["BI Rate Comparison"], {}
+    ws["A1"] = "IRR CALCULATION | premium at start of year, income and maturity at end of year"
+    ws["A1"].font = Font(bold=True, size=13)
+    names = [b["company"], c["company"]]
+    head = ["Year"] + [f"{n} {x}" for n in names for x in ("premium", "income", "maturity", "net cash flow")]
+    for k, text in enumerate(head, 1):
+        ws.cell(6, k, text)._style = copy(src["A4"]._style)
+        ws.column_dimensions["ABCDEFGHI"[k - 1]].width = 30 if k == 1 else 18
+    data = [{y["year"]: y for y in d["years"]} for d in (b, c)]
+    n = max(max(x) for x in data)
+    for t in range(n + 1):
+        r = t + 7
+        ws.cell(r, 1, t)
+        for start, col, years in ((2, "E", data[0]), (6, "I", data[1])):
+            digits = [-num(years.get(t + 1, {}).get("premium")), num(years.get(t, {}).get("income")), num(years.get(t, {}).get("maturity"))]
+            for i, value in enumerate(digits):
+                x = ws.cell(r, start + i, value); x.number_format = "#,##0;-#,##0;0"
+            first, last = "ABCDEFGHI"[start - 1], "ABCDEFGHI"[start + 1]
+            ws[f"{col}{r}"] = f"=SUM({first}{r}:{last}{r})"
+            ws[f"{col}{r}"].number_format = "#,##0;-#,##0;0"
+            shown["IRR FORMULA", f"{col}{r}"] = sum(digits)
+    for row, name, col, d, fin, ref in ((3, names[0], "E", b, "B", "B19"), (4, names[1], "I", c, "C", "C19")):
+        ws[f"A{row}"] = f"{name} IRR"
+        ws[f"B{row}"] = f"=IRR({col}7:{col}{n + 7})"
+        ws[f"B{row}"].number_format = "0.00%"
+        value = totals(d)["irr"]
+        shown["IRR FORMULA", f"B{row}"] = value
+        fc = wb["Financial Comparison"]
+        cells = [(wb["Executive Summary"], ref)] + [(fc, f"{fin}{r}") for r in range(5, fc.max_row + 1) if "irr" in str(fc.cell(r, 1).value).lower()]
+        for sheet, target in cells:
+            sheet[target] = f"='IRR FORMULA'!B{row}"
+            sheet[target].number_format = "0.00%"
+            shown[sheet.title, target] = value
+    return shown
+
+def cache_values(data, wb, shown):
+    """openpyxl saves formulas without results; add them so every viewer shows the numbers."""
+    names = {f"xl/worksheets/sheet{i}.xml": ws.title for i, ws in enumerate(wb, 1)}
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
+        for item in src.infolist():
+            content, sheet = src.read(item.filename), names.get(item.filename)
+            if sheet:
+                def fill(m):
+                    v = shown.get((sheet, m.group(2)))
+                    return m.group(1) + f"<v>{v}</v>" if isinstance(v, (int, float)) else m.group(0)
+                content = re.sub(r'(<c r="([A-Z]+[0-9]+)"[^>]*><f>[^<]*</f>)<v\s*(?:/>|></v>)', fill, content.decode()).encode()
+            dst.writestr(item, content)
+    return out.getvalue()
 
 def preview(data, shown):
     wb = load_workbook(io.BytesIO(data))
