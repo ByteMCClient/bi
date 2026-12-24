@@ -360,6 +360,15 @@ def cache_values(data, wb, shown):
             dst.writestr(item, content)
     return out.getvalue()
 
+def unreconciled(flags_data):
+    """Companies whose year-wise total is far from the BI's printed total."""
+    bad = []
+    for d in flags_data:
+        h, total = num(d.get("headline_total_benefit")), totals(d)["benefits"]
+        if h and abs(h - total) > 0.005 * h:
+            bad.append(f"{d['company']}: BI printed total {h:,.0f}, year-wise sum {total:,.0f}")
+    return bad
+
 def preview(data, shown):
     wb = load_workbook(io.BytesIO(data))
     names = wb.sheetnames
@@ -390,14 +399,17 @@ def main():
             with st.spinner("Comparing BIs. This can take several minutes."):
                 b = extract(client, model, bajaj)
                 for f in others:
-                    data, flags, shown = compare(client, model, prompt, b, extract(client, model, [f]))
-                    results.append((f"Bajaj_vs_{f.name[:-4]}.xlsx", data, flags, shown))
+                    c = extract(client, model, [f])
+                    data, flags, shown = compare(client, model, prompt, b, c)
+                    bad = unreconciled([b, c])
+                    name = f"{'CHECK_' if bad else ''}Bajaj_vs_{f.name[:-4]}.xlsx"
+                    results.append((name, data, [f"DO NOT SHARE, totals do not match. {m}" for m in bad] + flags, shown))
             st.session_state.results = results
         except Exception as e:
             st.error(f"Comparison failed: {e}")
     for i, (name, data, flags, shown) in enumerate(st.session_state.get("results", [])):
         st.subheader(name[:-5].replace("_", " "))
-        for m in flags: st.warning(m)
+        for m in flags: (st.error if m.startswith("DO NOT SHARE") else st.warning)(m)
         st.download_button("Download Excel sheet", data, name, key=f"dl{i}", type="primary")
         preview(data, shown)
 
