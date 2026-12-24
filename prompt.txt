@@ -30,3 +30,10 @@ Fill only the sheets, rows and columns of the template. No extra section or comm
 - Rewrite headings and column names to match the actual companies, products and benefits in these BIs. Never carry over names, figures or wording from the sample in the template. Keep the template layout.
 - Copy digits exactly as printed in the BI and re-check them. Write amounts as digits only, with no rupee, dollar, Rs or INR sign.
 - IRR differs for every BI. Base it on that BI's own year-wise cash flows; never reuse a sample IRR or assume level income.
+
+## 12. NO DOUBLE COUNTING (MANDATORY)
+- A BI column named maturity or total benefit may already include that year's income. Count every rupee once: income is income; maturity is only the separate lump sum or return of premium.
+- Total benefits = sum of income + maturity. Reconcile it with the BI's printed total. A large gap means a reading error; state it and draw no advantage from it.
+- Policy term, PPT and income years must agree with the year-wise table. If income continues after the stated policy term, flag it for verification.
+- Write each company name once, exactly as in its BI.
+- Never say one product is better on IRR or total benefit when that figure is unreconciled.
