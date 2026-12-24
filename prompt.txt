@@ -26,3 +26,8 @@ Verify figures, terms, deferment, SA multiples, income timing, death benefit, WO
 ## 10. DELIVERABLES
 Executive summary, top 5 Bajaj advantages, top 5 competitor advantages, critical differences for sales, unbiased conclusion, limitations and assumptions.
 Accuracy is more important than making Bajaj Life look superior.
+## 11. FORMAT, DIGITS AND IRR (MANDATORY)
+- Analyse each uploaded BI yourself before filling anything. Every BI can differ in premium, PPT, term, income pattern, maturity and terminology.
+- Rewrite headings and column names to match the actual companies, products and benefits in these BIs. Never carry over names, figures or wording from the sample in the template. Keep the template layout.
+- Copy digits exactly as printed in the BI and re-check them. Write amounts as digits only, with no rupee, dollar, Rs or INR sign.
+- IRR differs for every BI. Base it on that BI's own year-wise cash flows; never reuse a sample IRR or assume level income.
