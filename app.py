@@ -1,8 +1,9 @@
-import base64, io, json, os, zipfile
+import base64, io, json, os, re
 from copy import copy
 import streamlit as st
 from openai import OpenAI
 from openpyxl import load_workbook
+from openpyxl.formula.translate import Translator
 from openpyxl.styles import PatternFill, Alignment, Font
 
 NA = "Not Available in Provided Documents"
@@ -22,7 +23,7 @@ def ask(client, model, content):
                                 text={"format": {"type": "json_object"}})
     return json.loads(r.output_text)
 
-def extract(client, model, files):
+def extract_once(client, model, files):
     parts = [{"type": "input_file", "filename": f.name,
               "file_data": "data:application/pdf;base64," + base64.b64encode(f.getvalue()).decode()} for f in files]
     d = ask(client, model, parts + [{"type": "input_text", "text": EXTRACT}])
@@ -32,6 +33,14 @@ def extract(client, model, files):
         for k in ["year"] + YEAR_KEYS:
             if r.get(k) is not None: r[k] = num(r[k])
         r["year"] = int(r["year"])
+    return d
+
+def extract(client, model, files):
+    d, e = extract_once(client, model, files), extract_once(client, model, files)
+    diff = [k for k in ["annual_premium", "ppt", "policy_term", "headline_total_benefit", "initial_death_benefit"] if d.get(k) != e.get(k)]
+    other = {r["year"]: r for r in e["years"]}
+    diff += [f"year {r['year']} {k}" for r in d["years"] for k in YEAR_KEYS if r.get(k) != other.get(r["year"], {}).get(k)]
+    d["digit_mismatch"] = diff
     return d
 
 def num(v):
@@ -105,7 +114,7 @@ def compare(client, model, prompt, b, c):
     ai = ask(client, model, [{"type": "input_text", "text": f"""{prompt}
 BAJAJ DATA: {json.dumps(facts(b))}
 COMPETITOR DATA: {json.dumps(facts(c))}
-Follow the instructions above strictly. Add no feature, claim or advice that the data does not support.
+Follow the instructions above strictly. Write amounts as digits only, without currency signs. Add no feature, claim or advice that the data does not support.
 TEMPLATE (column A labels by row): {json.dumps(labels)}
 Return JSON: {{"sheets":{{"<sheet name>":{{"<row>":{{"B":"","C":"","D":"","E":"","advantage":"bajaj|competitor|condition|neutral"}}}}}},
 "analysis":{{"Executive summary":[],"Top 5 Bajaj advantages":[],"Top 5 competitor advantages":[],"Critical differences for sales":[],
@@ -154,28 +163,47 @@ Fill every listed row, using only the columns that have a header. Use "{NA}" whe
                  8: max(num(y.get("income")) for y in b["years"]), 9: max(num(y.get("income")) for y in c["years"])}.items():
         ws[f"B{r}"] = v
     last = max(14 + n, ws.max_row)
+    model_row = {k: ws.cell(14, k).value for k in (2, 3, 4, 6, 7, 8)}
+    b3, b4, b5, b6, b7, b8, b9 = [num(ws[f"B{r}"].value) for r in range(3, 10)]
+    cash = []
+    for data, inc in ((by, b8), (cy, b9)):
+        cash.append(all(
+            num(data.get(t + 1, {}).get("premium")) == (b3 if t < b4 else 0)
+            and num(data.get(t, {}).get("income")) == (inc if b5 <= t < b5 + b6 else 0)
+            and num(data.get(t, {}).get("maturity")) == (b7 if t == b5 + b6 - 1 else 0)
+            for t in range(last - 13)))
     for r in range(14, last + 1):
         t = r - 14
         for k in range(1, 10): ws.cell(r, k)._style = copy(ws.cell(14, k)._style)
         ws.cell(r, 1, t)
-        for start, data in ((2, by), (6, cy)):
-            ws.cell(r, start, -num(data.get(t + 1, {}).get("premium")))
-            ws.cell(r, start + 1, num(data.get(t, {}).get("income")))
-            ws.cell(r, start + 2, num(data.get(t, {}).get("maturity")))
+        for start, data, use_formula in ((2, by, cash[0]), (6, cy, cash[1])):
+            digits = [-num(data.get(t + 1, {}).get("premium")), num(data.get(t, {}).get("income")), num(data.get(t, {}).get("maturity"))]
+            for i, value in enumerate(digits):
+                col = start + i
+                if use_formula and str(model_row[col]).startswith("="):
+                    value = Translator(model_row[col], origin=ws.cell(14, col).coordinate).translate_formula(ws.cell(r, col).coordinate)
+                ws.cell(r, col).value = value
         ws[f"E{r}"], ws[f"I{r}"] = f"=SUM(B{r}:D{r})", f"=SUM(F{r}:H{r})"
     ws["B10"], ws["B11"] = f"=IRR(E14:E{last})", f"=IRR(I14:I{last})"
 
-    # IRR is calculated in code so that it shows in every viewer
+    # formulas go in the sheet; "shown" holds their results for the on-screen preview
     ib, ic = totals(b)["irr"], totals(c)["irr"]
-    for ref, v in (("B10", ib), ("B11", ic)):
-        ws[ref] = NA if v is None else v
-        ws[ref].number_format = "0.00%"
-    for ref in ("B19", "C19"): wb["Executive Summary"][ref].number_format = "0.00%"
-    fc = wb["Financial Comparison"]
+    shown = {}
+    ex, fc = wb["Executive Summary"], wb["Financial Comparison"]
+    irr_cells = [(ex, "B19", "B10", ib), (ex, "C19", "B11", ic), (ws, "B10", None, ib), (ws, "B11", None, ic)]
     for r in range(5, fc.max_row + 1):
         if "irr" in str(fc.cell(r, 1).value).lower():
-            for col, v in ((2, ib), (3, ic)):
-                put(fc, f"{'ABC'[col - 1]}{r}", NA if v is None else f"{v:.2%}")
+            irr_cells += [(fc, f"B{r}", "B10", ib), (fc, f"C{r}", "B11", ic)]
+    for sheet, ref, source, value in irr_cells:
+        if source: sheet[ref] = f"='IRR FORMULA'!{source}"
+        sheet[ref].number_format = "0.00%"
+        shown[sheet.title, ref] = NA if value is None else value
+    for col, d in (("B", b), ("C", c)):
+        t = totals(d)
+        for row, formula, value in ((10, f"={col}8*{col}9", t["premiums"]), (15, f"={col}14*{col}13", t["income"])):
+            if num(ex[f"{col}{8 if row == 10 else 14}"].value) * num(ex[f"{col}{9 if row == 10 else 13}"].value) == value:
+                ex[f"{col}{row}"] = formula
+                shown[ex.title, f"{col}{row}"] = value
 
     flags = checks(b, c)
     ws = wb.create_sheet("AI Analysis")
@@ -186,15 +214,25 @@ Fill every listed row, using only the columns that have a header. Use "{NA}" whe
             ws.append([str(item)]); x = ws.cell(ws.max_row, 1)
             x.alignment, x.data_type = Alignment(wrap_text=True, vertical="top"), "s"
         ws.append([])
+    for sheet in wb:
+        for row in sheet.iter_rows():
+            for x in row:
+                if isinstance(x.value, str) and not x.value.startswith("="):
+                    x.value = re.sub(r"(₹|\$|\bRs\.?|\bINR\b)\s*(?=\d)", "", x.value)
+                if type(x).__name__ != "MergedCell":
+                    x.number_format = x.number_format.replace("₹", "").replace('"$"', "").replace("$", "")
+    for d in (b, c):
+        m = d.get("digit_mismatch")
+        if m: flags.append(f"{d['company']}: two readings differ, check in PDF: {', '.join(m[:15])} ({len(m)} total)")
     out = io.BytesIO(); wb.save(out)
-    return out.getvalue(), flags
+    return out.getvalue(), flags, shown
 
-def preview(data):
+def preview(data, shown):
     wb = load_workbook(io.BytesIO(data))
     names = [n for n in wb.sheetnames if n != "IRR FORMULA"]
     for tab, name in zip(st.tabs(names), names):
-        rows = [["" if v is None else f"{v:.2%}" if isinstance(v, float) and -1 < v < 1 else str(v) for v in r]
-                for r in wb[name].iter_rows(values_only=True)]
+        rows = [["" if v is None else f"{v:.2%}" if isinstance(v, float) and -1 < v < 1 else str(v) for v in [shown.get((name, x.coordinate), x.value) for x in r]]
+                for r in wb[name].iter_rows()]
         rows = [r for r in rows if any(r)]
         tab.dataframe(rows, use_container_width=True, hide_index=True)
 
@@ -219,16 +257,16 @@ def main():
             with st.spinner("Comparing BIs. This can take several minutes."):
                 b = extract(client, model, bajaj)
                 for f in others:
-                    data, flags = compare(client, model, prompt, b, extract(client, model, [f]))
-                    results.append((f"Bajaj_vs_{f.name[:-4]}.xlsx", data, flags))
+                    data, flags, shown = compare(client, model, prompt, b, extract(client, model, [f]))
+                    results.append((f"Bajaj_vs_{f.name[:-4]}.xlsx", data, flags, shown))
             st.session_state.results = results
         except Exception as e:
             st.error(f"Comparison failed: {e}")
-    for i, (name, data, flags) in enumerate(st.session_state.get("results", [])):
+    for i, (name, data, flags, shown) in enumerate(st.session_state.get("results", [])):
         st.subheader(name[:-5].replace("_", " "))
         for m in flags: st.warning(m)
         st.download_button("Download Excel sheet", data, name, key=f"dl{i}", type="primary")
-        preview(data)
+        preview(data, shown)
 
 if __name__ == "__main__":
     main()
