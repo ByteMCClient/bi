@@ -1,4 +1,4 @@
-import base64, io, json, os, re
+import base64, io, json, os, re, zipfile
 from copy import copy
 import streamlit as st
 from openai import OpenAI
@@ -219,6 +219,14 @@ Fill every listed row, using only the columns that have a header. Use "{NA}" whe
                 ex[f"{col}{row}"] = formula
                 shown[ex.title, f"{col}{row}"] = value
 
+    for r in range(14, last + 1):
+        t = r - 14
+        for start, total, data, col in ((2, "E", by, "B"), (6, "I", cy, "F")):
+            digits = [-num(data.get(t + 1, {}).get("premium")), num(data.get(t, {}).get("income")), num(data.get(t, {}).get("maturity"))]
+            for i, value in enumerate(digits):
+                shown["IRR FORMULA", f"{'ABCDEFGHI'[start + i - 1]}{r}"] = value
+            shown["IRR FORMULA", f"{total}{r}"] = sum(digits)
+
     flags = checks(b, c)
     ws = wb.create_sheet("AI Analysis")
     ws.column_dimensions["A"].width = 120
@@ -239,11 +247,27 @@ Fill every listed row, using only the columns that have a header. Use "{NA}" whe
         m = d.get("digit_mismatch")
         if m: flags.append(f"{d['company']}: two readings differ, check in PDF: {', '.join(m[:15])} ({len(m)} total)")
     out = io.BytesIO(); wb.save(out)
-    return out.getvalue(), flags, shown
+    return cache_values(out.getvalue(), wb, shown), flags, shown
+
+def cache_values(data, wb, shown):
+    """Store each formula's result in the file, so it shows even before Excel recalculates."""
+    names = {f"xl/worksheets/sheet{i}.xml": ws.title for i, ws in enumerate(wb, 1)}
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
+        for item in src.infolist():
+            content = src.read(item.filename)
+            sheet = names.get(item.filename)
+            if sheet:
+                def fill(m):
+                    v = shown.get((sheet, m.group(2)))
+                    return m.group(1) + f"<v>{v}</v>" if isinstance(v, (int, float)) else m.group(0)
+                content = re.sub(r'(<c r="([A-Z]+[0-9]+)"[^>]*><f>[^<]*</f>)<v\s*(?:/>|></v>)', fill, content.decode()).encode()
+            dst.writestr(item, content)
+    return out.getvalue()
 
 def preview(data, shown):
     wb = load_workbook(io.BytesIO(data))
-    names = [n for n in wb.sheetnames if n != "IRR FORMULA"]
+    names = wb.sheetnames
     for tab, name in zip(st.tabs(names), names):
         rows = [["" if v is None else f"{v:.2%}" if isinstance(v, float) and -1 < v < 1 else str(v) for v in [shown.get((name, x.coordinate), x.value) for x in r]]
                 for r in wb[name].iter_rows()]
