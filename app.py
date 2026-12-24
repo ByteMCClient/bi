@@ -1,4 +1,5 @@
 import base64, io, json, os, re, zipfile
+from xml.sax.saxutils import escape
 from copy import copy
 import streamlit as st
 from openai import OpenAI
@@ -209,6 +210,7 @@ Fill every listed row, using only the columns that have a header. Use "{NA}" whe
         m = d.get("digit_mismatch")
         if m: flags.append(f"{d['company']}: two readings differ, check in PDF: {', '.join(m[:15])} ({len(m)} total)")
     shown = irr_sheet(wb, b, c)
+    link_formulas(wb, b, c, shown)
     out = io.BytesIO(); wb.save(out)
     return cache_values(out.getvalue(), wb, shown), flags, shown
 
@@ -249,6 +251,87 @@ def irr_sheet(wb, b, c):
             shown[sheet.title, target] = value
     return shown
 
+def link_formulas(wb, b, c, shown):
+    """Replace calculated values with visible formulas that trace back to the BI Rate Comparison sheet."""
+    ex, fc, rate, irrs = (wb[n] for n in ("Executive Summary", "Financial Comparison", "BI Rate Comparison", "IRR FORMULA"))
+    R = "'BI Rate Comparison'!"
+    def setf(ws, ref, formula, value):
+        if type(ws[ref]).__name__ == "MergedCell": return
+        ws[ref] = formula
+        shown[ws.title, ref] = value
+    n = max(y["year"] for d in (b, c) for y in d["years"])
+    last = n + 4
+    for r in range(5, last + 1):
+        v = lambda col: num(rate[f"{col}{r}"].value)
+        if r > 5: setf(rate, f"B{r}", f"=B{r - 1}+1", num(b["age"]) + r - 4)
+        if v("H") and v("H") == v("F") + v("G"): setf(rate, f"H{r}", f"=F{r}+G{r}", v("H"))
+        if v("P") and v("P") == max(v("N"), v("O")): setf(rate, f"P{r}", f"=MAX(N{r},O{r})", v("P"))
+        for col, x, y in (("T", "I", "H"), ("U", "S", "P")):
+            setf(rate, f"{col}{r}", f"={x}{r}-{y}{r}", num(shown.get((rate.title, f"{x}{r}"), rate[f"{x}{r}"].value)) - num(shown.get((rate.title, f"{y}{r}"), rate[f"{y}{r}"].value)))
+    for t in range(n + 1):
+        r = t + 7
+        for cols, src in ((("B", "C", "D"), ("C", "H", "J")), (("F", "G", "H"), ("D", "I", "K"))):
+            for i, (col, source) in enumerate(zip(cols, src)):
+                row = t + 5 if i == 0 else t + 4
+                if (i == 0 and t < n) or (i > 0 and t > 0):
+                    setf(irrs, f"{col}{r}", f"={'-' if i == 0 else ''}{R}{source}{row}", num(irrs[f"{col}{r}"].value))
+    vals = {}
+    for col, d, prem, inc, mat, death in (("B", b, "C", "H", "J", "L"), ("C", c, "D", "I", "K", "M")):
+        t = totals(d)
+        rng = lambda x: f"{R}{x}5:{x}{last}"
+        top = max(num(y.get("income")) for y in d["years"])
+        count = sum(1 for y in d["years"] if num(y.get("income")))
+        head = d.get("headline_total_benefit")
+        v = {8: d["annual_premium"], 9: d["ppt"], 10: t["premiums"], 13: count, 14: top, 15: t["income"], 16: t["maturity"],
+             17: head or NA, 18: d["initial_death_benefit"], 19: t["irr"]}
+        vals[col] = v
+        setf(ex, f"{col}9", f'=COUNTIF({rng(prem)},">0")', sum(1 for y in d["years"] if num(y.get("premium"))))
+        setf(ex, f"{col}10", f"=SUM({rng(prem)})", v[10])
+        setf(ex, f"{col}13", f'=COUNTIF({rng(inc)},">0")', count)
+        setf(ex, f"{col}14", f"=MAX({rng(inc)})", top)
+        setf(ex, f"{col}15", f"=SUM({rng(inc)})", v[15])
+        setf(ex, f"{col}16", f"=SUM({rng(mat)})", v[16])
+        if v[18] == num(rate[f"{death}5"].value): setf(ex, f"{col}18", f"={R}{death}5", v[18])
+        by_label = {"annual premium": 8, "premium payment term": 9, "total premiums": 10, "income period": 13, "annual income": 14,
+                    "maturity / rop": 16, "total benefits – bi headline": 17, "initial death benefit": 18}
+        lines = {}
+        for r in range(5, fc.max_row + 1):
+            label = str(fc.cell(r, 1).value).strip().lower()
+            if label.startswith("total income") and "advantage" not in label: by_label[label] = 15
+            if label in by_label: setf(fc, f"{col}{r}", f"='Executive Summary'!{col}{by_label[label]}", v[by_label[label]])
+            if "line-item" in label:
+                lines[r] = t["benefits"]
+                setf(fc, f"{col}{r}", f"='Executive Summary'!{col}15+'Executive Summary'!{col}16", t["benefits"])
+            if "multiple" in label and t["premiums"]:
+                setf(fc, f"{col}{r}", f"=IFERROR('Executive Summary'!{col}17/'Executive Summary'!{col}10,('Executive Summary'!{col}15+'Executive Summary'!{col}16)/'Executive Summary'!{col}10)", (head or t["benefits"]) / t["premiums"])
+                fc[f"{col}{r}"].number_format = "0.00"
+    for r in range(5, fc.max_row + 1):
+        label = str(fc.cell(r, 1).value).lower()
+        row = 14 if "annual income advantage" in label else 15 if "total income advantage" in label else None
+        if row:
+            diff = vals["C"][row] - vals["B"][row]
+            setf(fc, f"B{r}", f"=MAX('Executive Summary'!B{row}-'Executive Summary'!C{row},0)", max(-diff, 0))
+            setf(fc, f"C{r}", f"=MAX('Executive Summary'!C{row}-'Executive Summary'!B{row},0)", max(diff, 0))
+    # difference column and number-bearing text cells
+    names = {"B": b["company"].replace('"', ""), "C": c["company"].replace('"', "")}
+    for r in (8, 9, 10, 13, 14, 15, 16, 17, 18):
+        x, y = vals["B"][r], vals["C"][r]
+        if isinstance(x, str) or isinstance(y, str): continue
+        text = "Same" if x == y else f"{names['C' if y > x else 'B']} higher by {abs(y - x):,.0f}"
+        setf(ex, f"D{r}", f'=IF(B{r}=C{r},"Same",IF(C{r}>B{r},"{names["C"]}","{names["B"]}")&" higher by "&TEXT(ABS(C{r}-B{r}),"#,##0"))', text)
+    ex["A15"] = "Total income (all years)"
+    keys = (("annual premium", 8), ("total premium", 10), ("total income", 15), ("year total income", 15), ("annual income", 14),
+            ("maturity", 16), ("headline", 17), ("initial death", 18), ("irr", 19))
+    for sheet in (wb["Feature Wise"], wb["Differentiators"]):
+        for r in range(5, sheet.max_row + 1):
+            label = str(sheet.cell(r, 1).value).lower()
+            row = next((i for k, i in keys if k in label), None)
+            if not row or "composition" in label: continue
+            for col in "BC":
+                value, fmt = vals[col][row], "0.00%" if row == 19 else "#,##0"
+                if not isinstance(value, (int, float)): continue
+                setf(sheet, f"{col}{r}", f"=TEXT('Executive Summary'!{col}{row},\"{fmt}\")", f"{value:.2%}" if row == 19 else f"{value:,.0f}")
+
 def cache_values(data, wb, shown):
     """openpyxl saves formulas without results; add them so every viewer shows the numbers."""
     names = {f"xl/worksheets/sheet{i}.xml": ws.title for i, ws in enumerate(wb, 1)}
@@ -259,7 +342,9 @@ def cache_values(data, wb, shown):
             if sheet:
                 def fill(m):
                     v = shown.get((sheet, m.group(2)))
-                    return m.group(1) + f"<v>{v}</v>" if isinstance(v, (int, float)) else m.group(0)
+                    if isinstance(v, (int, float)): return m.group(1) + f"<v>{v}</v>"
+                    if isinstance(v, str): return m.group(1).replace("<c ", '<c t="str" ', 1) + f"<v>{escape(v)}</v>"
+                    return m.group(0)
                 content = re.sub(r'(<c r="([A-Z]+[0-9]+)"[^>]*><f>[^<]*</f>)<v\s*(?:/>|></v>)', fill, content.decode()).encode()
             dst.writestr(item, content)
     return out.getvalue()
