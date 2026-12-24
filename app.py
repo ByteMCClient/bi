@@ -25,9 +25,19 @@ def ask(client, model, content):
 def extract(client, model, files):
     parts = [{"type": "input_file", "filename": f.name,
               "file_data": "data:application/pdf;base64," + base64.b64encode(f.getvalue()).decode()} for f in files]
-    return ask(client, model, parts + [{"type": "input_text", "text": EXTRACT}])
+    d = ask(client, model, parts + [{"type": "input_text", "text": EXTRACT}])
+    for k in ["age", "annual_premium", "ppt", "policy_term", "headline_total_benefit", "initial_death_benefit"]:
+        if d.get(k) is not None: d[k] = num(d[k])
+    for r in d["years"]:
+        for k in ["year"] + YEAR_KEYS:
+            if r.get(k) is not None: r[k] = num(r[k])
+        r["year"] = int(r["year"])
+    return d
 
-def num(v): return v if isinstance(v, (int, float)) else 0
+def num(v):
+    if isinstance(v, (int, float)): return v
+    try: return float(str(v).replace(",", "").replace("₹", "").replace("Rs.", "").strip())
+    except ValueError: return 0
 
 def flows(d):
     y = {r["year"]: r for r in d["years"]}
@@ -95,6 +105,7 @@ def compare(client, model, prompt, b, c):
     ai = ask(client, model, [{"type": "input_text", "text": f"""{prompt}
 BAJAJ DATA: {json.dumps(facts(b))}
 COMPETITOR DATA: {json.dumps(facts(c))}
+Follow the instructions above strictly. Add no feature, claim or advice that the data does not support.
 TEMPLATE (column A labels by row): {json.dumps(labels)}
 Return JSON: {{"sheets":{{"<sheet name>":{{"<row>":{{"B":"","C":"","D":"","E":"","advantage":"bajaj|competitor|condition|neutral"}}}}}},
 "analysis":{{"Executive summary":[],"Top 5 Bajaj advantages":[],"Top 5 competitor advantages":[],"Critical differences for sales":[],
@@ -119,7 +130,7 @@ Fill every listed row, using only the columns that have a header. Use "{NA}" whe
         for r, v in {8: d["annual_premium"], 9: d["ppt"], 10: t["premiums"], 12: d["policy_term"],
                      13: sum(1 for y in d["years"] if num(y.get("income"))), 14: max(num(y.get("income")) for y in d["years"]),
                      15: t["income"], 16: t["maturity"], 17: d.get("headline_total_benefit") or NA,
-                     18: d["initial_death_benefit"], 19: f"='IRR FORMULA'!{irr_ref}"}.items():
+                     18: d["initial_death_benefit"], 19: NA if t["irr"] is None else t["irr"]}.items():
             put(ws, f"{col}{r}", v)
 
     ws = wb["BI Rate Comparison"]
@@ -132,7 +143,7 @@ Fill every listed row, using only the columns that have a header. Use "{NA}" whe
         vals = [i, num(b["age"]) + i] + [p.get("premium"), q.get("premium"), p.get("accrued_booster"), p.get("base_income"),
                 p.get("booster_income"), p.get("income"), q.get("income"), p.get("maturity"), q.get("maturity"), p.get("death"),
                 q.get("death"), p.get("gsv"), p.get("ssv"), p.get("surrender"), q.get("gsv"), q.get("ssv"), q.get("surrender"),
-                f"=I{r}-H{r}", f"=S{r}-P{r}"]
+                num(q.get("income")) - num(p.get("income")), num(q.get("surrender")) - num(p.get("surrender"))]
         for k, v in enumerate(vals, 1):
             x = ws.cell(r, k, v); x._style = copy(ws.cell(5, k)._style)
 
@@ -154,6 +165,18 @@ Fill every listed row, using only the columns that have a header. Use "{NA}" whe
         ws[f"E{r}"], ws[f"I{r}"] = f"=SUM(B{r}:D{r})", f"=SUM(F{r}:H{r})"
     ws["B10"], ws["B11"] = f"=IRR(E14:E{last})", f"=IRR(I14:I{last})"
 
+    # IRR is calculated in code so that it shows in every viewer
+    ib, ic = totals(b)["irr"], totals(c)["irr"]
+    for ref, v in (("B10", ib), ("B11", ic)):
+        ws[ref] = NA if v is None else v
+        ws[ref].number_format = "0.00%"
+    for ref in ("B19", "C19"): wb["Executive Summary"][ref].number_format = "0.00%"
+    fc = wb["Financial Comparison"]
+    for r in range(5, fc.max_row + 1):
+        if "irr" in str(fc.cell(r, 1).value).lower():
+            for col, v in ((2, ib), (3, ic)):
+                put(fc, f"{'ABC'[col - 1]}{r}", NA if v is None else f"{v:.2%}")
+
     flags = checks(b, c)
     ws = wb.create_sheet("AI Analysis")
     ws.column_dimensions["A"].width = 120
@@ -166,38 +189,46 @@ Fill every listed row, using only the columns that have a header. Use "{NA}" whe
     out = io.BytesIO(); wb.save(out)
     return out.getvalue(), flags
 
+def preview(data):
+    wb = load_workbook(io.BytesIO(data))
+    names = [n for n in wb.sheetnames if n != "IRR FORMULA"]
+    for tab, name in zip(st.tabs(names), names):
+        rows = [["" if v is None else f"{v:.2%}" if isinstance(v, float) and -1 < v < 1 else str(v) for v in r]
+                for r in wb[name].iter_rows(values_only=True)]
+        rows = [r for r in rows if any(r)]
+        tab.dataframe(rows, use_container_width=True, hide_index=True)
+
 def main():
-    st.set_page_config(page_title="BI Comparison", page_icon="📊", layout="wide")
-    st.title("Insurance BI Comparison")
-    if os.getenv("APP_PASSWORD") and st.text_input("Password", type="password") != os.getenv("APP_PASSWORD"):
+    st.set_page_config(page_title="Bajaj Life BI Helper", page_icon="📊", layout="wide")
+    st.title("Bajaj Life BI Helper")
+    st.caption("Developed by Manish | Emp code: 450221 | manish.269@bajajlife.com | Mobile: 8882227764")
+    pw = st.secrets.get("APP_PASSWORD")
+    if not pw or st.text_input("Password", type="password") != pw:
         st.stop()
-    key = os.getenv("OPENAI_API_KEY") or st.sidebar.text_input("OpenAI API key", type="password")
-    model = st.sidebar.text_input("Model", os.getenv("OPENAI_MODEL", "gpt-6-sol"))
+    key = st.secrets.get("OPENAI_API_KEY")
+    model = st.secrets.get("OPENAI_MODEL", "gpt-6-sol")
+    if not key: st.error("OPENAI_API_KEY is missing in Secrets."); st.stop()
     a, z = st.columns(2)
     bajaj = a.file_uploader("Bajaj Life BI (+ brochure)", type="pdf", accept_multiple_files=True)
     others = z.file_uploader("Competitor BIs (one PDF per company)", type="pdf", accept_multiple_files=True)
-    prompt = st.text_area("Comparison prompt", open("prompt.txt", encoding="utf-8").read(), height=260)
-    if st.button("Create comparison", type="primary", disabled=not (key and bajaj and others)):
+    if st.button("Create comparison", type="primary", disabled=not (bajaj and others)):
+        st.session_state.pop("results", None)
         try:
             client, results = OpenAI(api_key=key), []
-            with st.spinner("Reading BIs and comparing. This can take several minutes."):
+            prompt = open("prompt.txt", encoding="utf-8").read()
+            with st.spinner("Comparing BIs. This can take several minutes."):
                 b = extract(client, model, bajaj)
                 for f in others:
-                    c = extract(client, model, [f])
-                    data, flags = compare(client, model, prompt, b, c)
+                    data, flags = compare(client, model, prompt, b, extract(client, model, [f]))
                     results.append((f"Bajaj_vs_{f.name[:-4]}.xlsx", data, flags))
             st.session_state.results = results
         except Exception as e:
             st.error(f"Comparison failed: {e}")
-    res = st.session_state.get("results", [])
-    for name, data, flags in res:
+    for i, (name, data, flags) in enumerate(st.session_state.get("results", [])):
+        st.subheader(name[:-5].replace("_", " "))
         for m in flags: st.warning(m)
-        st.download_button(f"Download {name}", data, name)
-    if len(res) > 1:
-        z = io.BytesIO()
-        with zipfile.ZipFile(z, "w") as f:
-            for name, data, _ in res: f.writestr(name, data)
-        st.download_button("Download all (zip)", z.getvalue(), "comparisons.zip")
+        st.download_button("Download Excel sheet", data, name, key=f"dl{i}", type="primary")
+        preview(data)
 
 if __name__ == "__main__":
     main()
