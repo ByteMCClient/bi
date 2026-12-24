@@ -1,9 +1,8 @@
-import base64, io, json, os, re, zipfile
+import base64, io, json, os, re
 from copy import copy
 import streamlit as st
 from openai import OpenAI
 from openpyxl import load_workbook
-from openpyxl.formula.translate import Translator
 from openpyxl.styles import PatternFill, Alignment, Font
 
 NA = "Not Available in Provided Documents"
@@ -81,6 +80,8 @@ def checks(b, c):
 def put(ws, ref, value):
     cell = ws[ref]
     if type(cell).__name__ == "MergedCell": return
+    if isinstance(value, str) and re.fullmatch(r"-?\d[\d,]{0,14}(\.\d+)?", value) and len(value) <= 12:
+        value = num(value)
     cell.value = value
     if isinstance(value, str) and value.startswith("=") and not ref.startswith(("B", "C", "T", "U")):
         cell.data_type = "s"
@@ -125,10 +126,8 @@ Follow the instructions above strictly. Write amounts as digits only, without cu
 TEMPLATE (column A labels by row): {json.dumps(labels)}
 HEADINGS (from an older sample, may name other products): {json.dumps(heads)}
 In "headings", return every one of these keys with text rewritten for the two BIs above: correct company, product and column names. Keep the meaning of each column.
-Return JSON: {{"headings":{{"<key>":""}},"sheets":{{"<sheet name>":{{"<row>":{{"B":"","C":"","D":"","E":"","advantage":"bajaj|competitor|condition|neutral"}}}}}},
-"analysis":{{"Executive summary":[],"Top 5 Bajaj advantages":[],"Top 5 competitor advantages":[],"Critical differences for sales":[],
-"Why choose each and suitable customers":[],"Objections and evidence-based responses":[],"Unbiased conclusion":[],"Limitations and assumptions":[]}}}}
-Fill every listed row, using only the columns that have a header. Use "{NA}" when unknown. List fewer than 5 advantages if only fewer are supported."""}])
+Return JSON: {{"headings":{{"<key>":""}},"sheets":{{"<sheet name>":{{"<row>":{{"B":"","C":"","D":"","E":"","advantage":"bajaj|competitor|condition|neutral"}}}}}}}}
+Fill every listed row, using only the columns that have a header. Use "{NA}" when unknown."""}])
 
     for ref, text in ai.get("headings", {}).items():
         if ref in heads and text:
@@ -170,72 +169,35 @@ Fill every listed row, using only the columns that have a header. Use "{NA}" whe
         for k, v in enumerate(vals, 1):
             x = ws.cell(r, k, v); x._style = copy(ws.cell(5, k)._style)
 
-    # IRR sheet keeps its own net cash flow and IRR formulas
-    ws = wb["IRR FORMULA"]
-    for r, v in {3: b["annual_premium"], 4: b["ppt"], 5: next((y["year"] for y in b["years"] if num(y.get("income"))), NA),
-                 6: sum(1 for y in b["years"] if num(y.get("income"))), 7: totals(b)["maturity"],
-                 8: max(num(y.get("income")) for y in b["years"]), 9: max(num(y.get("income")) for y in c["years"])}.items():
-        ws[f"B{r}"] = v
-    last = max(14 + n, ws.max_row)
-    model_row = {k: ws.cell(14, k).value for k in (2, 3, 4, 6, 7, 8)}
-    b3, b4, b5, b6, b7, b8, b9 = [num(ws[f"B{r}"].value) for r in range(3, 10)]
-    cash = []
-    for data, inc in ((by, b8), (cy, b9)):
-        cash.append(all(
-            num(data.get(t + 1, {}).get("premium")) == (b3 if t < b4 else 0)
-            and num(data.get(t, {}).get("income")) == (inc if b5 <= t < b5 + b6 else 0)
-            and num(data.get(t, {}).get("maturity")) == (b7 if t == b5 + b6 - 1 else 0)
-            for t in range(last - 13)))
-    for r in range(14, last + 1):
-        t = r - 14
-        for k in range(1, 10): ws.cell(r, k)._style = copy(ws.cell(14, k)._style)
-        ws.cell(r, 1, t)
-        for start, data, use_formula in ((2, by, cash[0]), (6, cy, cash[1])):
-            digits = [-num(data.get(t + 1, {}).get("premium")), num(data.get(t, {}).get("income")), num(data.get(t, {}).get("maturity"))]
-            for i, value in enumerate(digits):
-                col = start + i
-                if use_formula and str(model_row[col]).startswith("="):
-                    value = Translator(model_row[col], origin=ws.cell(14, col).coordinate).translate_formula(ws.cell(r, col).coordinate)
-                ws.cell(r, col).value = value
-        ws[f"E{r}"], ws[f"I{r}"] = f"=SUM(B{r}:D{r})", f"=SUM(F{r}:H{r})"
-    ws["B10"], ws["B11"] = f"=IRR(E14:E{last})", f"=IRR(I14:I{last})"
-
-    # formulas go in the sheet; "shown" holds their results for the on-screen preview
     ib, ic = totals(b)["irr"], totals(c)["irr"]
-    shown = {}
-    ex, fc = wb["Executive Summary"], wb["Financial Comparison"]
-    irr_cells = [(ex, "B19", "B10", ib), (ex, "C19", "B11", ic), (ws, "B10", None, ib), (ws, "B11", None, ic)]
-    for r in range(5, fc.max_row + 1):
-        if "irr" in str(fc.cell(r, 1).value).lower():
-            irr_cells += [(fc, f"B{r}", "B10", ib), (fc, f"C{r}", "B11", ic)]
-    for sheet, ref, source, value in irr_cells:
-        if source: sheet[ref] = f"='IRR FORMULA'!{source}"
-        sheet[ref].number_format = "0.00%"
-        shown[sheet.title, ref] = NA if value is None else value
+    fc = wb["Financial Comparison"]
     for col, d in (("B", b), ("C", c)):
         t = totals(d)
-        for row, formula, value in ((10, f"={col}8*{col}9", t["premiums"]), (15, f"={col}14*{col}13", t["income"])):
-            if num(ex[f"{col}{8 if row == 10 else 14}"].value) * num(ex[f"{col}{9 if row == 10 else 13}"].value) == value:
-                ex[f"{col}{row}"] = formula
-                shown[ex.title, f"{col}{row}"] = value
-
-    for r in range(14, last + 1):
-        t = r - 14
-        for start, total, data, col in ((2, "E", by, "B"), (6, "I", cy, "F")):
-            digits = [-num(data.get(t + 1, {}).get("premium")), num(data.get(t, {}).get("income")), num(data.get(t, {}).get("maturity"))]
-            for i, value in enumerate(digits):
-                shown["IRR FORMULA", f"{'ABCDEFGHI'[start + i - 1]}{r}"] = value
-            shown["IRR FORMULA", f"{total}{r}"] = sum(digits)
+        first = next((y["year"] for y in d["years"] if num(y.get("income"))), None)
+        count = sum(1 for y in d["years"] if num(y.get("income")))
+        top = max(num(y.get("income")) for y in d["years"])
+        head = d.get("headline_total_benefit")
+        for r in range(5, fc.max_row + 1):
+            label = str(fc.cell(r, 1).value).strip().lower()
+            value = {"annual premium": d["annual_premium"], "premium payment term": d["ppt"],
+                     "total premiums": t["premiums"], "policy term": d["policy_term"], "income period": count,
+                     "annual income": top, "maturity / rop": t["maturity"],
+                     "total benefits – bi headline": head or NA,
+                     "total benefits – line-item arithmetic": t["benefits"],
+                     "gross bi benefit multiple": round((head or t["benefits"]) / t["premiums"], 6) if t["premiums"] else NA,
+                     "initial death benefit": d["initial_death_benefit"]}.get(label)
+            if label.startswith("total income"): value = t["income"]
+            if "irr" in label: value = NA if t["irr"] is None else t["irr"]
+            if value is not None: put(fc, f"{col}{r}", value)
+    for sheet, cells in ((wb["Executive Summary"], ("B19", "C19")),):
+        for ref, value in zip(cells, (ib, ic)):
+            sheet[ref] = NA if value is None else value
+            sheet[ref].number_format = "0.00%"
+    for r in range(5, fc.max_row + 1):
+        if "irr" in str(fc.cell(r, 1).value).lower():
+            for col in "BC": fc[f"{col}{r}"].number_format = "0.00%"
 
     flags = checks(b, c)
-    ws = wb.create_sheet("AI Analysis")
-    ws.column_dimensions["A"].width = 120
-    for title, items in [("Automatic data checks", flags or ["No mismatches detected"])] + list(ai["analysis"].items()):
-        ws.append([title]); ws.cell(ws.max_row, 1).font = Font(bold=True)
-        for item in items if isinstance(items, list) else [items]:
-            ws.append([str(item)]); x = ws.cell(ws.max_row, 1)
-            x.alignment, x.data_type = Alignment(wrap_text=True, vertical="top"), "s"
-        ws.append([])
     for sheet in wb:
         for row in sheet.iter_rows():
             for x in row:
@@ -247,23 +209,7 @@ Fill every listed row, using only the columns that have a header. Use "{NA}" whe
         m = d.get("digit_mismatch")
         if m: flags.append(f"{d['company']}: two readings differ, check in PDF: {', '.join(m[:15])} ({len(m)} total)")
     out = io.BytesIO(); wb.save(out)
-    return cache_values(out.getvalue(), wb, shown), flags, shown
-
-def cache_values(data, wb, shown):
-    """Store each formula's result in the file, so it shows even before Excel recalculates."""
-    names = {f"xl/worksheets/sheet{i}.xml": ws.title for i, ws in enumerate(wb, 1)}
-    out = io.BytesIO()
-    with zipfile.ZipFile(io.BytesIO(data)) as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
-        for item in src.infolist():
-            content = src.read(item.filename)
-            sheet = names.get(item.filename)
-            if sheet:
-                def fill(m):
-                    v = shown.get((sheet, m.group(2)))
-                    return m.group(1) + f"<v>{v}</v>" if isinstance(v, (int, float)) else m.group(0)
-                content = re.sub(r'(<c r="([A-Z]+[0-9]+)"[^>]*><f>[^<]*</f>)<v\s*(?:/>|></v>)', fill, content.decode()).encode()
-            dst.writestr(item, content)
-    return out.getvalue()
+    return out.getvalue(), flags, {("Executive Summary", r): wb["Executive Summary"][r].value for r in ("B19", "C19")}
 
 def preview(data, shown):
     wb = load_workbook(io.BytesIO(data))
